@@ -1,43 +1,48 @@
-/// Count how many constraint bounds are violated.
-/// vals[i] must be <= bounds[i] for satisfaction.
-/// Returns count of violations.
+/// Count the values that are not within their bound (`vals[i] <= bounds[i]`).
+/// A NaN value or bound counts as a violation. Returns `SIZE_MAX` for a null
+/// pointer with `n > 0`.
+///
+/// # Safety
+/// Non-null pointers must point to at least `n` doubles.
 #[no_mangle]
-pub extern "C" fn si_constraint_check(vals: *const f64, bounds: *const f64, n: usize) -> u8 {
-    if vals.is_null() || bounds.is_null() || n == 0 {
-        return 0;
+pub unsafe extern "C" fn si_constraint_check(
+    vals: *const f64,
+    bounds: *const f64,
+    n: usize,
+) -> usize {
+    match (crate::slice(vals, n), crate::slice(bounds, n)) {
+        (Some(v), Some(b)) => v
+            .iter()
+            .zip(b)
+            .filter(|(v, b)| !matches!(v.partial_cmp(b), Some(o) if o.is_le()))
+            .count(),
+        _ => usize::MAX,
     }
-    let sv = unsafe { std::slice::from_raw_parts(vals, n) };
-    let sb = unsafe { std::slice::from_raw_parts(bounds, n) };
-    sv.iter().zip(sb.iter()).filter(|(v, b)| v > b).count() as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_constraint_all_satisfied() {
-        let vals = [1.0, 2.0, 3.0];
-        let bounds = [2.0, 3.0, 4.0];
-        assert_eq!(si_constraint_check(vals.as_ptr(), bounds.as_ptr(), 3), 0);
+    fn check(v: &[f64], b: &[f64]) -> usize {
+        unsafe { si_constraint_check(v.as_ptr(), b.as_ptr(), v.len()) }
     }
 
     #[test]
-    fn test_constraint_all_violated() {
-        let vals = [3.0, 4.0, 5.0];
-        let bounds = [1.0, 2.0, 3.0];
-        assert_eq!(si_constraint_check(vals.as_ptr(), bounds.as_ptr(), 3), 3);
+    fn counts() {
+        assert_eq!(check(&[1.0, 5.0, 2.0], &[2.0, 3.0, 2.0]), 1);
+        assert_eq!(check(&[], &[]), 0);
     }
 
     #[test]
-    fn test_constraint_mixed() {
-        let vals = [1.0, 5.0, 2.0];
-        let bounds = [2.0, 3.0, 2.0]; // 1<=2 ok, 5>3 fail, 2<=2 ok
-        assert_eq!(si_constraint_check(vals.as_ptr(), bounds.as_ptr(), 3), 1);
+    fn many_violations_do_not_wrap() {
+        assert_eq!(check(&[1.0; 256], &[0.0; 256]), 256);
     }
 
     #[test]
-    fn test_constraint_null() {
-        assert_eq!(si_constraint_check(std::ptr::null(), std::ptr::null(), 0), 0);
+    fn nan_and_null_never_pass() {
+        assert_eq!(check(&[f64::NAN, 0.0], &[1.0, f64::NAN]), 2);
+        let p = std::ptr::null();
+        assert_eq!(unsafe { si_constraint_check(p, p, 3) }, usize::MAX);
     }
 }

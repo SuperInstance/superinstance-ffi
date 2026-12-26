@@ -1,34 +1,39 @@
-/// Linear interpolation along a polyline defined by control points.
-/// `pts` is a flat array of 2*n doubles (x0,y0, x1,y1, ...).
-/// `t` is in [0, 1], mapping to the full arc length.
-/// For simplicity, this does uniform-parameter linear interpolation between segments.
+/// The point at parameter `t` in [0, 1] on the polyline through `n` points,
+/// stored as `x0, y0, x1, y1, ...`. Each segment gets an equal share of `t`
+/// (not of arc length). Returns false and writes nothing for a null pointer,
+/// `n < 2`, or `t` outside [0, 1].
+///
+/// # Safety
+/// `pts` must point to `2 * n` doubles; `x` and `y` must be writable.
 #[no_mangle]
-pub extern "C" fn si_spline_interpolate(pts: *const f64, t: f64, n: usize) -> f64 {
-    if pts.is_null() || n < 2 {
-        return 0.0;
+pub unsafe extern "C" fn si_polyline_point(
+    pts: *const f64,
+    n: usize,
+    t: f64,
+    x: *mut f64,
+    y: *mut f64,
+) -> bool {
+    if x.is_null() || y.is_null() || n < 2 || !(0.0..=1.0).contains(&t) {
+        return false;
     }
-    let s = unsafe { std::slice::from_raw_parts(pts, 2 * n) };
-    if n == 2 {
-        // simple lerp between two points, return x coordinate
-        let x0 = s[0];
-        let x1 = s[2];
-        return x0 + t * (x1 - x0);
-    }
-    // Multi-segment: distribute t across segments
-    let num_segs = n - 1;
-    let seg_t = t * num_segs as f64;
-    let seg_idx = (seg_t.floor() as usize).min(num_segs - 1);
-    let local_t = seg_t - seg_idx as f64;
-    let x0 = s[seg_idx * 2];
-    let x1 = s[(seg_idx + 1) * 2];
-    x0 + local_t * (x1 - x0)
+    let Some(s) = n.checked_mul(2).and_then(|len| crate::slice(pts, len)) else {
+        return false;
+    };
+    let at = t * (n - 1) as f64;
+    let i = (at as usize).min(n - 2);
+    let u = at - i as f64;
+    *x = s[2 * i] * (1.0 - u) + s[2 * i + 2] * u;
+    *y = s[2 * i + 1] * (1.0 - u) + s[2 * i + 3] * u;
+    true
 }
 
-/// Deadband filter: if val is within `band` of `center`, return center.
-/// Otherwise return val (pass through).
+/// `center` when `val` is within `band` of it, otherwise `val`. Returns NaN if
+/// any argument is NaN or `band` is negative.
 #[no_mangle]
 pub extern "C" fn si_deadband_filter(val: f64, center: f64, band: f64) -> f64 {
-    if (val - center).abs() <= band {
+    if val.is_nan() || center.is_nan() || band.is_nan() || band < 0.0 {
+        f64::NAN
+    } else if (val - center).abs() <= band {
         center
     } else {
         val
@@ -39,42 +44,35 @@ pub extern "C" fn si_deadband_filter(val: f64, center: f64, band: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_spline_two_points() {
-        let pts = [0.0, 0.0, 10.0, 10.0];
-        let result = si_spline_interpolate(pts.as_ptr(), 0.5, 2);
-        assert!((result - 5.0).abs() < 1e-10);
+    fn point(pts: &[f64], t: f64) -> Option<(f64, f64)> {
+        let (mut x, mut y) = (0.0, 0.0);
+        let ok = unsafe { si_polyline_point(pts.as_ptr(), pts.len() / 2, t, &mut x, &mut y) };
+        ok.then_some((x, y))
     }
 
     #[test]
-    fn test_spline_start() {
-        let pts = [0.0, 0.0, 10.0, 0.0];
-        let result = si_spline_interpolate(pts.as_ptr(), 0.0, 2);
-        assert!((result - 0.0).abs() < 1e-10);
+    fn both_coordinates() {
+        let p = [0.0, 1.0, 10.0, 3.0, 20.0, -1.0];
+        assert_eq!(point(&p, 0.0), Some((0.0, 1.0)));
+        assert_eq!(point(&p, 0.25), Some((5.0, 2.0)));
+        assert_eq!(point(&p, 0.75), Some((15.0, 1.0)));
+        assert_eq!(point(&p, 1.0), Some((20.0, -1.0)));
     }
 
     #[test]
-    fn test_spline_end() {
-        let pts = [0.0, 0.0, 10.0, 0.0];
-        let result = si_spline_interpolate(pts.as_ptr(), 1.0, 2);
-        assert!((result - 10.0).abs() < 1e-10);
+    fn bad_input() {
+        let p = [0.0, 0.0, 1.0, 1.0];
+        for t in [-0.1, 1.1, f64::NAN] {
+            assert_eq!(point(&p, t), None);
+        }
+        assert_eq!(point(&p[..2], 0.5), None);
     }
 
     #[test]
-    fn test_deadband_inside() {
+    fn deadband() {
         assert_eq!(si_deadband_filter(5.1, 5.0, 0.2), 5.0);
-    }
-
-    #[test]
-    fn test_deadband_outside() {
         assert_eq!(si_deadband_filter(5.5, 5.0, 0.2), 5.5);
-    }
-
-    #[test]
-    fn test_deadband_edge() {
-        // Clearly inside the band
-        assert_eq!(si_deadband_filter(5.1, 5.0, 0.2), 5.0);
-        // Clearly outside
-        assert_eq!(si_deadband_filter(5.3, 5.0, 0.2), 5.3);
+        assert!(si_deadband_filter(5.0, 5.0, -1.0).is_nan());
+        assert!(si_deadband_filter(5.0, f64::NAN, 1.0).is_nan());
     }
 }

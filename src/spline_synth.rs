@@ -23,25 +23,36 @@ pub struct SplineWavetable {
     interp_matrix: Vec<f64>, // table_size × n_points, row-major
 }
 
-const SQRT3_HALF: f64 = 0.86602540378443864676;
+const SQRT3_HALF: f64 = 0.866_025_403_784_438_6;
 const PI: f64 = std::f64::consts::PI;
 
+/// Largest supported wavetable.
+pub const MAX_TABLE_SIZE: usize = 1 << 16;
+/// Largest supported number of control points.
+pub const MAX_CONTROL_POINTS: usize = 128;
+/// Most samples one `render` call returns.
+pub const MAX_RENDER_SAMPLES: usize = 1 << 26;
+
 impl SplineWavetable {
-    /// Create a new wavetable with the given size and number of control points.
-    pub fn new(table_size: usize, n_control_points: usize) -> Self {
-        assert!(table_size >= 4, "table_size must be >= 4");
-        assert!(n_control_points >= 2, "need >= 2 control points");
+    /// A silent wavetable, or `None` unless `table_size` is in
+    /// `4..=MAX_TABLE_SIZE` and `n_control_points` in `2..=MAX_CONTROL_POINTS`.
+    pub fn new(table_size: usize, n_control_points: usize) -> Option<Self> {
+        if !(4..=MAX_TABLE_SIZE).contains(&table_size)
+            || !(2..=MAX_CONTROL_POINTS).contains(&n_control_points)
+        {
+            return None;
+        }
 
         let control_points = build_lattice(n_control_points);
         let interp_matrix = build_interp_matrix(&control_points, table_size);
         let table = vec![0.0; table_size];
 
-        SplineWavetable {
+        Some(SplineWavetable {
             control_points,
             table,
             table_size,
             interp_matrix,
-        }
+        })
     }
 
     /// Number of control points.
@@ -64,12 +75,16 @@ impl SplineWavetable {
         &self.control_points
     }
 
-    /// Set control point values directly.
-    pub fn set_values(&mut self, values: &[f64]) {
-        assert_eq!(values.len(), self.control_points.len());
-        for (i, &v) in values.iter().enumerate() {
-            self.control_points[i].value = v;
+    /// Set control point values. False, changing nothing, unless there is one
+    /// finite value per point.
+    pub fn set_values(&mut self, values: &[f64]) -> bool {
+        let ok = values.len() == self.control_points.len() && values.iter().all(|v| v.is_finite());
+        if ok {
+            for (p, &v) in self.control_points.iter_mut().zip(values) {
+                p.value = v;
+            }
         }
+        ok
     }
 
     /// Reconstruct the full wavetable from control points via IDW² interpolation.
@@ -84,62 +99,69 @@ impl SplineWavetable {
         }
     }
 
-    /// Sample the wavetable at phase ∈ [0, 1) with linear interpolation.
+    /// Sample with linear interpolation. The phase wraps to [0, 1);
+    /// a non-finite phase gives NaN.
     pub fn sample(&self, phase: f64) -> f64 {
-        let pos = phase * self.table_size as f64;
+        let pos = phase.rem_euclid(1.0) * self.table_size as f64;
         let idx = pos as usize % self.table_size;
         let frac = pos - pos.floor();
         let idx_next = (idx + 1) % self.table_size;
         self.table[idx] * (1.0 - frac) + self.table[idx_next] * frac
     }
 
-    /// Morph between two wavetables' control points at parameter t.
-    /// t=0 → pure a, t=1 → pure b.
-    pub fn morph(a: &Self, b: &Self, t: f64) -> Self {
-        assert_eq!(a.table_size, b.table_size);
-        let n = a.control_points.len().min(b.control_points.len());
-        let mut out = Self::new(a.table_size, a.control_points.len());
-        for i in 0..n {
-            out.control_points[i].value =
-                (1.0 - t) * a.control_points[i].value + t * b.control_points[i].value;
+    /// Morph between two wavetables' control points: `t = 0` is `a`, `t = 1`
+    /// is `b`. `None` if their shapes differ or `t` is not finite.
+    pub fn morph(a: &Self, b: &Self, t: f64) -> Option<Self> {
+        if a.table_size != b.table_size || a.n_points() != b.n_points() || !t.is_finite() {
+            return None;
+        }
+        let mut out = a.clone();
+        for (o, q) in out.control_points.iter_mut().zip(&b.control_points) {
+            o.value = (1.0 - t) * o.value + t * q.value;
         }
         out.reconstruct();
-        out
+        Some(out)
     }
 
     /// Preset: sine wave.
-    pub fn preset_sine(table_size: usize, n_cp: usize) -> Self {
-        let mut swt = Self::new(table_size, n_cp);
+    pub fn preset_sine(table_size: usize, n_cp: usize) -> Option<Self> {
+        let mut swt = Self::new(table_size, n_cp)?;
         let target: Vec<f64> = (0..table_size)
             .map(|i| (2.0 * PI * i as f64 / table_size as f64).sin())
             .collect();
         fit_preset(&mut swt, &target);
-        swt
+        Some(swt)
     }
 
     /// Preset: sawtooth wave.
-    pub fn preset_saw(table_size: usize, n_cp: usize) -> Self {
-        let mut swt = Self::new(table_size, n_cp);
+    pub fn preset_saw(table_size: usize, n_cp: usize) -> Option<Self> {
+        let mut swt = Self::new(table_size, n_cp)?;
         let target: Vec<f64> = (0..table_size)
             .map(|i| 2.0 * i as f64 / table_size as f64 - 1.0)
             .collect();
         fit_preset(&mut swt, &target);
-        swt
+        Some(swt)
     }
 
     /// Preset: square wave.
-    pub fn preset_square(table_size: usize, n_cp: usize) -> Self {
-        let mut swt = Self::new(table_size, n_cp);
+    pub fn preset_square(table_size: usize, n_cp: usize) -> Option<Self> {
+        let mut swt = Self::new(table_size, n_cp)?;
         let target: Vec<f64> = (0..table_size)
-            .map(|i| if (i as f64 / table_size as f64) < 0.5 { 1.0 } else { -1.0 })
+            .map(|i| {
+                if (i as f64 / table_size as f64) < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
             .collect();
         fit_preset(&mut swt, &target);
-        swt
+        Some(swt)
     }
 
     /// Preset: triangle wave.
-    pub fn preset_triangle(table_size: usize, n_cp: usize) -> Self {
-        let mut swt = Self::new(table_size, n_cp);
+    pub fn preset_triangle(table_size: usize, n_cp: usize) -> Option<Self> {
+        let mut swt = Self::new(table_size, n_cp)?;
         let target: Vec<f64> = (0..table_size)
             .map(|i| {
                 let t = i as f64 / table_size as f64;
@@ -147,24 +169,30 @@ impl SplineWavetable {
             })
             .collect();
         fit_preset(&mut swt, &target);
-        swt
+        Some(swt)
     }
 
-    /// Render audio at the given frequency, duration, and sample rate.
-    pub fn render(&self, frequency: f64, duration: f64, sample_rate: usize) -> Vec<f64> {
-        let n_samples = (sample_rate as f64 * duration) as usize;
-        let mut output = vec![0.0; n_samples];
-        let phase_inc = frequency * self.table_size as f64 / sample_rate as f64;
-        let mut phase: f64 = 0.0;
-
-        for i in 0..n_samples {
-            let idx = phase as usize % self.table_size;
-            let frac = phase - phase.floor();
-            let idx_next = (idx + 1) % self.table_size;
-            output[i] = self.table[idx] * (1.0 - frac) + self.table[idx_next] * frac;
-            phase += phase_inc;
+    /// Render audio. `None` for a negative or non-finite argument, a zero
+    /// sample rate, or more than `MAX_RENDER_SAMPLES` samples.
+    pub fn render(&self, frequency: f64, duration: f64, sample_rate: usize) -> Option<Vec<f64>> {
+        let n = sample_rate as f64 * duration;
+        let step = frequency / sample_rate as f64;
+        if sample_rate == 0 || duration < 0.0 || frequency < 0.0 || !step.is_finite() {
+            return None;
         }
-        output
+        if !(0.0..=MAX_RENDER_SAMPLES as f64).contains(&n) {
+            return None;
+        }
+        let mut phase = 0.0;
+        Some(
+            (0..n as usize)
+                .map(|_| {
+                    let v = self.sample(phase);
+                    phase = (phase + step) % 1.0;
+                    v
+                })
+                .collect(),
+        )
     }
 
     /// Compression ratio: table_size / n_control_points.
@@ -172,11 +200,18 @@ impl SplineWavetable {
         self.table_size as f64 / self.control_points.len() as f64
     }
 
-    /// RMSE between reconstructed table and a target waveform.
-    pub fn reconstruction_error(&self, target: &[f64]) -> f64 {
-        let n = self.table_size.min(target.len());
-        let sum: f64 = (0..n).map(|i| (self.table[i] - target[i]).powi(2)).sum();
-        (sum / n as f64).sqrt()
+    /// RMSE against a target of the same length, otherwise `None`.
+    pub fn reconstruction_error(&self, target: &[f64]) -> Option<f64> {
+        if target.len() != self.table_size {
+            return None;
+        }
+        let sum: f64 = self
+            .table
+            .iter()
+            .zip(target)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum();
+        Some((sum / target.len() as f64).sqrt())
     }
 }
 
@@ -198,7 +233,9 @@ fn build_lattice(n: usize) -> Vec<ControlPoint> {
     cands.sort_by(|a, b| {
         let da = (a.2 * 1e9).round() as i64;
         let db = (b.2 * 1e9).round() as i64;
-        da.cmp(&db).then(a.0.partial_cmp(&b.0).unwrap()).then(a.1.partial_cmp(&b.1).unwrap())
+        da.cmp(&db)
+            .then(a.0.partial_cmp(&b.0).unwrap())
+            .then(a.1.partial_cmp(&b.1).unwrap())
     });
 
     let max_dist: f64 = (0..n.min(cands.len()))
@@ -309,12 +346,18 @@ fn fit_preset(swt: &mut SplineWavetable, target: &[f64]) {
 
 // ---- FFI exports ----
 
-#[no_mangle]
-pub extern "C" fn si_spline_wavetable_init(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
-    let swt = Box::new(SplineWavetable::new(table_size, n_cp));
-    Box::into_raw(swt)
+fn boxed(swt: Option<SplineWavetable>) -> *mut SplineWavetable {
+    swt.map_or(std::ptr::null_mut(), |s| Box::into_raw(Box::new(s)))
 }
 
+/// Null for an unsupported size.
+#[no_mangle]
+pub extern "C" fn si_spline_wavetable_init(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
+    boxed(SplineWavetable::new(table_size, n_cp))
+}
+
+/// # Safety
+/// `swt` is null or came from this library and was not freed.
 #[no_mangle]
 pub unsafe extern "C" fn si_spline_wavetable_free(swt: *mut SplineWavetable) {
     if !swt.is_null() {
@@ -322,38 +365,61 @@ pub unsafe extern "C" fn si_spline_wavetable_free(swt: *mut SplineWavetable) {
     }
 }
 
+/// # Safety
+/// `swt` is null or a live wavetable from this library.
 #[no_mangle]
 pub unsafe extern "C" fn si_spline_wavetable_reconstruct(swt: *mut SplineWavetable) {
-    (*swt).reconstruct();
+    if let Some(s) = swt.as_mut() {
+        s.reconstruct();
+    }
 }
 
+/// NaN for a null wavetable or non-finite phase.
+///
+/// # Safety
+/// `swt` is null or a live wavetable from this library.
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_sample(swt: *const SplineWavetable, phase: f64) -> f64 {
-    (*swt).sample(phase)
+pub unsafe extern "C" fn si_spline_wavetable_sample(
+    swt: *const SplineWavetable,
+    phase: f64,
+) -> f64 {
+    swt.as_ref().map_or(f64::NAN, |s| s.sample(phase))
 }
 
+/// Null for an unsupported size.
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_sine(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
-    let swt = Box::new(SplineWavetable::preset_sine(table_size, n_cp));
-    Box::into_raw(swt)
+pub extern "C" fn si_spline_wavetable_preset_sine(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
+    boxed(SplineWavetable::preset_sine(table_size, n_cp))
 }
 
+/// Null for an unsupported size.
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_saw(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
-    let swt = Box::new(SplineWavetable::preset_saw(table_size, n_cp));
-    Box::into_raw(swt)
+pub extern "C" fn si_spline_wavetable_preset_saw(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
+    boxed(SplineWavetable::preset_saw(table_size, n_cp))
 }
 
+/// Null for an unsupported size.
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_square(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
-    let swt = Box::new(SplineWavetable::preset_square(table_size, n_cp));
-    Box::into_raw(swt)
+pub extern "C" fn si_spline_wavetable_preset_square(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
+    boxed(SplineWavetable::preset_square(table_size, n_cp))
 }
 
+/// Null for an unsupported size.
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_triangle(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
-    let swt = Box::new(SplineWavetable::preset_triangle(table_size, n_cp));
-    Box::into_raw(swt)
+pub extern "C" fn si_spline_wavetable_preset_triangle(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
+    boxed(SplineWavetable::preset_triangle(table_size, n_cp))
 }
 
 // ---- Tests ----
@@ -364,14 +430,14 @@ mod tests {
 
     #[test]
     fn test_new_basic() {
-        let swt = SplineWavetable::new(2048, 16);
+        let swt = SplineWavetable::new(2048, 16).unwrap();
         assert_eq!(swt.table_size(), 2048);
         assert_eq!(swt.n_points(), 16);
     }
 
     #[test]
     fn test_lattice_first_point_origin() {
-        let swt = SplineWavetable::new(512, 7);
+        let swt = SplineWavetable::new(512, 7).unwrap();
         let pts = swt.control_points();
         assert!(pts[0].x.abs() < 1e-9);
         assert!(pts[0].y.abs() < 1e-9);
@@ -379,8 +445,10 @@ mod tests {
 
     #[test]
     fn test_lattice_normalized() {
-        let swt = SplineWavetable::new(256, 32);
-        let max_dist: f64 = swt.control_points().iter()
+        let swt = SplineWavetable::new(256, 32).unwrap();
+        let max_dist: f64 = swt
+            .control_points()
+            .iter()
             .map(|p| (p.x * p.x + p.y * p.y).sqrt())
             .fold(0.0_f64, f64::max);
         assert!((max_dist - 1.0).abs() < 0.01, "max_dist = {max_dist}");
@@ -388,7 +456,7 @@ mod tests {
 
     #[test]
     fn test_interp_matrix_rows_sum_to_one() {
-        let swt = SplineWavetable::new(256, 16);
+        let swt = SplineWavetable::new(256, 16).unwrap();
         let n_pts = swt.n_points();
         for i in 0..swt.table_size() {
             let sum: f64 = (0..n_pts).map(|j| swt.interp_matrix[i * n_pts + j]).sum();
@@ -398,7 +466,7 @@ mod tests {
 
     #[test]
     fn test_interp_matrix_all_positive() {
-        let swt = SplineWavetable::new(512, 16);
+        let swt = SplineWavetable::new(512, 16).unwrap();
         for &w in &swt.interp_matrix {
             assert!(w >= 0.0);
         }
@@ -406,8 +474,8 @@ mod tests {
 
     #[test]
     fn test_reconstruct_zero_values() {
-        let mut swt = SplineWavetable::new(512, 16);
-        swt.set_values(&vec![0.0; 16]);
+        let mut swt = SplineWavetable::new(512, 16).unwrap();
+        swt.set_values(&[0.0; 16]);
         swt.reconstruct();
         for &v in swt.table() {
             assert!(v.abs() < 1e-12, "v = {v}");
@@ -416,8 +484,8 @@ mod tests {
 
     #[test]
     fn test_reconstruct_uniform_values() {
-        let mut swt = SplineWavetable::new(512, 16);
-        swt.set_values(&vec![1.0; 16]);
+        let mut swt = SplineWavetable::new(512, 16).unwrap();
+        swt.set_values(&[1.0; 16]);
         swt.reconstruct();
         for &v in swt.table() {
             assert!((v - 1.0).abs() < 1e-9, "v = {v}");
@@ -426,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_sample_phase_range() {
-        let mut swt = SplineWavetable::new(2048, 32);
+        let mut swt = SplineWavetable::new(2048, 32).unwrap();
         swt.set_values(&vec![1.0; 32]);
         swt.reconstruct();
         for i in 0..100 {
@@ -438,15 +506,17 @@ mod tests {
 
     #[test]
     fn test_preset_sine() {
-        let swt = SplineWavetable::preset_sine(2048, 32);
-        let target: Vec<f64> = (0..2048).map(|i| (2.0 * PI * i as f64 / 2048.0).sin()).collect();
-        let rmse = swt.reconstruction_error(&target);
+        let swt = SplineWavetable::preset_sine(2048, 32).unwrap();
+        let target: Vec<f64> = (0..2048)
+            .map(|i| (2.0 * PI * i as f64 / 2048.0).sin())
+            .collect();
+        let rmse = swt.reconstruction_error(&target).unwrap();
         assert!(rmse < 0.05, "sine RMSE = {rmse}");
     }
 
     #[test]
     fn test_preset_saw() {
-        let swt = SplineWavetable::preset_saw(2048, 64);
+        let swt = SplineWavetable::preset_saw(2048, 64).unwrap();
         let has_pos = swt.table().iter().any(|&v| v > 0.5);
         let has_neg = swt.table().iter().any(|&v| v < -0.5);
         assert!(has_pos && has_neg);
@@ -454,7 +524,7 @@ mod tests {
 
     #[test]
     fn test_preset_square() {
-        let swt = SplineWavetable::preset_square(2048, 64);
+        let swt = SplineWavetable::preset_square(2048, 64).unwrap();
         let near_pos = swt.table().iter().filter(|&&v| v > 0.5).count();
         let near_neg = swt.table().iter().filter(|&&v| v < -0.5).count();
         assert!(near_pos > 2048 / 4);
@@ -463,31 +533,31 @@ mod tests {
 
     #[test]
     fn test_preset_triangle() {
-        let swt = SplineWavetable::preset_triangle(2048, 32);
+        let swt = SplineWavetable::preset_triangle(2048, 32).unwrap();
         let target: Vec<f64> = (0..2048)
             .map(|i| 4.0 * ((i as f64 / 2048.0) - 0.5).abs() - 1.0)
             .collect();
-        let rmse = swt.reconstruction_error(&target);
+        let rmse = swt.reconstruction_error(&target).unwrap();
         assert!(rmse < 0.05, "triangle RMSE = {rmse}");
     }
 
     #[test]
     fn test_morph_midpoint() {
-        let a = SplineWavetable::preset_sine(512, 16);
-        let b = SplineWavetable::preset_saw(512, 16);
-        let m = SplineWavetable::morph(&a, &b, 0.5);
+        let a = SplineWavetable::preset_sine(512, 16).unwrap();
+        let b = SplineWavetable::preset_saw(512, 16).unwrap();
+        let m = SplineWavetable::morph(&a, &b, 0.5).unwrap();
         let nonzero = m.table().iter().filter(|&&v| v.abs() > 1e-6).count();
         assert!(nonzero > 100);
         for &v in m.table() {
-            assert!(v >= -2.0 && v <= 2.0, "v = {v}");
+            assert!((-2.0..=2.0).contains(&v), "v = {v}");
         }
     }
 
     #[test]
     fn test_morph_t_zero_is_a() {
-        let a = SplineWavetable::preset_sine(512, 16);
-        let b = SplineWavetable::preset_saw(512, 16);
-        let m = SplineWavetable::morph(&a, &b, 0.0);
+        let a = SplineWavetable::preset_sine(512, 16).unwrap();
+        let b = SplineWavetable::preset_saw(512, 16).unwrap();
+        let m = SplineWavetable::morph(&a, &b, 0.0).unwrap();
         for i in 0..16 {
             let diff = (m.control_points()[i].value - a.control_points()[i].value).abs();
             assert!(diff < 1e-12, "cp[{i}] diff = {diff}");
@@ -496,9 +566,9 @@ mod tests {
 
     #[test]
     fn test_morph_t_one_is_b() {
-        let a = SplineWavetable::preset_sine(512, 16);
-        let b = SplineWavetable::preset_saw(512, 16);
-        let m = SplineWavetable::morph(&a, &b, 1.0);
+        let a = SplineWavetable::preset_sine(512, 16).unwrap();
+        let b = SplineWavetable::preset_saw(512, 16).unwrap();
+        let m = SplineWavetable::morph(&a, &b, 1.0).unwrap();
         for i in 0..16 {
             let diff = (m.control_points()[i].value - b.control_points()[i].value).abs();
             assert!(diff < 1e-12, "cp[{i}] diff = {diff}");
@@ -507,59 +577,64 @@ mod tests {
 
     #[test]
     fn test_render_length() {
-        let swt = SplineWavetable::preset_sine(2048, 16);
-        let audio = swt.render(440.0, 0.5, 44100);
+        let swt = SplineWavetable::preset_sine(2048, 16).unwrap();
+        let audio = swt.render(440.0, 0.5, 44100).unwrap();
         assert_eq!(audio.len(), 22050);
     }
 
     #[test]
     fn test_render_bounded() {
-        let swt = SplineWavetable::preset_sine(2048, 16);
-        let audio = swt.render(440.0, 0.1, 44100);
+        let swt = SplineWavetable::preset_sine(2048, 16).unwrap();
+        let audio = swt.render(440.0, 0.1, 44100).unwrap();
         for &v in &audio {
-            assert!(v >= -2.0 && v <= 2.0, "v = {v}");
+            assert!((-2.0..=2.0).contains(&v), "v = {v}");
         }
     }
 
     #[test]
     fn test_render_nonzero() {
-        let swt = SplineWavetable::preset_sine(2048, 16);
-        let audio = swt.render(440.0, 0.1, 44100);
+        let swt = SplineWavetable::preset_sine(2048, 16).unwrap();
+        let audio = swt.render(440.0, 0.1, 44100).unwrap();
         let nonzero = audio.iter().filter(|&&v| v.abs() > 1e-6).count();
         assert!(nonzero > audio.len() / 2);
     }
 
     #[test]
     fn test_sine_differs_from_saw() {
-        let s1 = SplineWavetable::preset_sine(2048, 32);
-        let s2 = SplineWavetable::preset_saw(2048, 32);
-        let a1 = s1.render(440.0, 0.01, 44100);
-        let a2 = s2.render(440.0, 0.01, 44100);
-        let diff: f64 = a1.iter().zip(&a2).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / a1.len() as f64;
+        let s1 = SplineWavetable::preset_sine(2048, 32).unwrap();
+        let s2 = SplineWavetable::preset_saw(2048, 32).unwrap();
+        let a1 = s1.render(440.0, 0.01, 44100).unwrap();
+        let a2 = s2.render(440.0, 0.01, 44100).unwrap();
+        let diff: f64 = a1
+            .iter()
+            .zip(&a2)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            / a1.len() as f64;
         let diff = diff.sqrt();
         assert!(diff > 0.01, "RMSE = {diff}");
     }
 
     #[test]
     fn test_compression_ratio() {
-        let swt = SplineWavetable::new(2048, 16);
+        let swt = SplineWavetable::new(2048, 16).unwrap();
         let ratio = swt.compression_ratio();
         assert!((ratio - 128.0).abs() < 0.01, "ratio = {ratio}");
     }
 
     #[test]
     fn test_reconstruction_error_self() {
-        let mut swt = SplineWavetable::new(1024, 32);
+        let mut swt = SplineWavetable::new(1024, 32).unwrap();
         swt.set_values(&vec![1.0; 32]);
         swt.reconstruct();
-        let err = swt.reconstruction_error(swt.table());
+        let err = swt.reconstruction_error(swt.table()).unwrap();
         assert!(err.abs() < 1e-12, "err = {err}");
     }
 
     #[test]
     fn test_multiple_presets_differ() {
-        let sine = SplineWavetable::preset_sine(1024, 32);
-        let saw = SplineWavetable::preset_saw(1024, 32);
+        let sine = SplineWavetable::preset_sine(1024, 32).unwrap();
+        let saw = SplineWavetable::preset_saw(1024, 32).unwrap();
         let sine_energy: f64 = sine.table().iter().map(|v| v.abs()).sum();
         let saw_energy: f64 = saw.table().iter().map(|v| v.abs()).sum();
         assert!((sine_energy - saw_energy).abs() > 1.0);
@@ -567,7 +642,7 @@ mod tests {
 
     #[test]
     fn test_large_table() {
-        let swt = SplineWavetable::preset_sine(4096, 64);
+        let swt = SplineWavetable::preset_sine(4096, 64).unwrap();
         assert_eq!(swt.table_size(), 4096);
         let nonzero = swt.table().iter().filter(|&&v| v.abs() > 1e-6).count();
         assert!(nonzero > 2048);
@@ -575,14 +650,14 @@ mod tests {
 
     #[test]
     fn test_few_control_points() {
-        let swt = SplineWavetable::preset_sine(256, 4);
+        let swt = SplineWavetable::preset_sine(256, 4).unwrap();
         let nonzero = swt.table().iter().filter(|&&v| v.abs() > 1e-6).count();
         assert!(nonzero > 50);
     }
 
     #[test]
     fn test_set_values_reconstruct() {
-        let mut swt = SplineWavetable::new(256, 8);
+        let mut swt = SplineWavetable::new(256, 8).unwrap();
         swt.set_values(&[0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0]);
         swt.reconstruct();
         let nonzero = swt.table().iter().filter(|&&v| v.abs() > 1e-6).count();
@@ -590,14 +665,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "table_size must be >= 4")]
-    fn test_rejects_small_table() {
-        let _ = SplineWavetable::new(2, 16);
-    }
-
-    #[test]
-    #[should_panic(expected = "need >= 2 control points")]
-    fn test_rejects_one_cp() {
-        let _ = SplineWavetable::new(1024, 1);
+    fn impossible_input() {
+        assert!(SplineWavetable::new(2, 16).is_none());
+        assert!(SplineWavetable::new(1024, 1).is_none());
+        assert!(SplineWavetable::new(usize::MAX, usize::MAX).is_none());
+        assert!(si_spline_wavetable_init(0, 0).is_null());
+        let s = SplineWavetable::preset_saw(64, 8).unwrap();
+        assert!(s.render(1.0, 1e18, 44100).is_none());
+        assert!(s.render(f64::NAN, 1.0, 44100).is_none());
+        assert!(s.sample(f64::NAN).is_nan());
+        assert_eq!(s.sample(-0.25), s.sample(0.75));
+        assert!(unsafe { si_spline_wavetable_sample(std::ptr::null(), 0.0) }.is_nan());
     }
 }

@@ -8,3 +8,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - run: cargo test
       - run: cargo build --release
+      - name: Call the library from C through the header
+        run: |
+          printf '#include "superinstance-ffi.h"\nint main(void){double p[]={0,1,10,3},x,y;return !(si_polyline_point(p,2,0.5,&x,&y)&&x==5&&y==2&&si_eisenstein_norm(2,3)==7);}\n' > /tmp/use.c
+          cc -I . /tmp/use.c target/release/libsuperinstance_ffi.a -lm -lpthread -ldl -o /tmp/use
+          /tmp/use

@@ -1,14 +1,12 @@
 [package]
 name = "superinstance-ffi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Unified FFI crate for SuperInstance math primitives"
+description = "Small C-callable math functions: norms, edge counts, distances, 48-direction codes, polyline points, wavetables"
 license = "MIT"
 repository = "https://github.com/SuperInstance/superinstance-ffi"
 readme = "README.md"
+exclude = ["AGENT.md", "memory/", "build.zig", "*.zig", "*.c", "spline_synth.h", "world_music.h", ".github/"]
 
 [lib]
 crate-type = ["cdylib", "staticlib", "lib"]
-
-[build-dependencies]
-cbindgen = "0.28"
