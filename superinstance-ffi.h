@@ -1,50 +1,50 @@
-#include <cstdarg>
-#include <cstdint>
-#include <cstdlib>
-#include <ostream>
-#include <new>
+/* C interface of superinstance-ffi. Link with the built library.
+ * Every pointer must be null or point to at least the stated number of values. */
+#ifndef SUPERINSTANCE_FFI_H
+#define SUPERINSTANCE_FFI_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
 extern "C" {
+#endif
 
-/// Eisenstein integer norm: a² - ab + b²
+/* a^2 - ab + b^2; -1 if it does not fit. */
 int64_t si_eisenstein_norm(int32_t a, int32_t b);
-
-/// Laman graph edge count: 2v - 3
+/* 2v - 3 (0 below two vertices); -1 for negative v or overflow. */
 int32_t si_laman_edges(int32_t v);
-
-/// Check if a graph with v vertices and e edges is rigid (Laman condition)
-bool si_is_rigid(int32_t v, int32_t e);
-
-/// Check holonomy: product of all transforms must equal 1 (identity)
-/// Each transform is a packed i64 representing a group element.
-/// For simplicity, we check if the cumulative XOR-based hash equals 0 or
-/// if the product of signed values equals 1.
-bool si_holonomy_check(const int64_t *transforms, uintptr_t len);
-
-/// Quantize a 2D direction to one of 48 evenly-spaced angles (7.5° increments).
-/// Returns a u8 in [0, 47].
+/* Enough edges to be rigid. Necessary, not sufficient. */
+bool si_has_rigid_edge_count(int32_t v, int32_t e);
+/* Product of the integers is exactly 1. */
+bool si_holonomy_check(const int64_t *transforms, size_t len);
+/* Nearest of 48 directions; 255 for a zero or non-finite vector. */
 uint8_t si_pythagorean48_encode(double x, double y);
-
-/// Manhattan distance between two integer vectors.
-int64_t si_manhattan_distance(const int32_t *a, const int32_t *b, uintptr_t len);
-
-/// Cascade matching: count matching bytes between query and a single codebook entry.
-/// Returns number of matching positions.
-int32_t si_cascade_match(const uint8_t *query, const uint8_t *codebook, uintptr_t len);
-
-/// Count how many constraint bounds are violated.
-/// vals[i] must be <= bounds[i] for satisfaction.
-/// Returns count of violations.
-uint8_t si_constraint_check(const double *vals, const double *bounds, uintptr_t n);
-
-/// Linear interpolation along a polyline defined by control points.
-/// `pts` is a flat array of 2*n doubles (x0,y0, x1,y1, ...).
-/// `t` is in [0, 1], mapping to the full arc length.
-/// For simplicity, this does uniform-parameter linear interpolation between segments.
-double si_spline_interpolate(const double *pts, double t, uintptr_t n);
-
-/// Deadband filter: if val is within `band` of `center`, return center.
-/// Otherwise return val (pass through).
+/* L1 distance, saturating; -1 for null. */
+int64_t si_manhattan_distance(const int32_t *a, const int32_t *b, size_t len);
+/* Equal bytes; -1 for null or len > INT32_MAX. */
+int32_t si_cascade_match(const uint8_t *query, const uint8_t *codebook, size_t len);
+/* Values not within their bound (NaN counts); SIZE_MAX for null. */
+size_t si_constraint_check(const double *vals, const double *bounds, size_t n);
+/* Point at t in [0, 1] on a polyline of n (x, y) pairs; false for bad input. */
+bool si_polyline_point(const double *pts, size_t n, double t, double *x, double *y);
+/* center if val is within band of it; NaN for NaN or negative band. */
 double si_deadband_filter(double val, double center, double band);
 
-}  // extern "C"
+typedef struct SplineWavetable SplineWavetable;
+/* Null unless 4 <= table_size <= 65536 and 2 <= n_cp <= 128. */
+SplineWavetable *si_spline_wavetable_init(size_t table_size, size_t n_cp);
+SplineWavetable *si_spline_wavetable_preset_sine(size_t table_size, size_t n_cp);
+SplineWavetable *si_spline_wavetable_preset_saw(size_t table_size, size_t n_cp);
+SplineWavetable *si_spline_wavetable_preset_square(size_t table_size, size_t n_cp);
+SplineWavetable *si_spline_wavetable_preset_triangle(size_t table_size, size_t n_cp);
+void si_spline_wavetable_reconstruct(SplineWavetable *swt);
+/* NaN for null or a non-finite phase. */
+double si_spline_wavetable_sample(const SplineWavetable *swt, double phase);
+void si_spline_wavetable_free(SplineWavetable *swt);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

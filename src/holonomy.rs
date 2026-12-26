@@ -1,42 +1,36 @@
-/// Check holonomy: product of all transforms must equal 1 (identity)
-/// Each transform is a packed i64 representing a group element.
-/// For simplicity, we check if the cumulative XOR-based hash equals 0 or
-/// if the product of signed values equals 1.
+/// Whether the product of the integers is exactly 1: every one is ±1 and the
+/// number of -1s is even. An empty loop is true; null with `len > 0` is false.
+///
+/// # Safety
+/// A non-null pointer must point to at least `len` values.
 #[no_mangle]
-pub extern "C" fn si_holonomy_check(transforms: *const i64, len: usize) -> bool {
-    if transforms.is_null() || len == 0 {
-        return true; // trivial loop
-    }
-    let slice = unsafe { std::slice::from_raw_parts(transforms, len) };
-    let product: i64 = slice.iter().product();
-    product == 1
+pub unsafe extern "C" fn si_holonomy_check(transforms: *const i64, len: usize) -> bool {
+    crate::slice(transforms, len).is_some_and(|s| {
+        s.iter().all(|&t| t == 1 || t == -1) && s.iter().filter(|&&t| t == -1).count() % 2 == 0
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_holonomy_trivial() {
-        assert!(si_holonomy_check(std::ptr::null(), 0));
+    fn check(t: &[i64]) -> bool {
+        unsafe { si_holonomy_check(t.as_ptr(), t.len()) }
     }
 
     #[test]
-    fn test_holonomy_identity() {
-        let transforms: [i64; 3] = [1, 1, 1];
-        assert!(si_holonomy_check(transforms.as_ptr(), 3));
+    fn products() {
+        assert!(check(&[]));
+        assert!(check(&[-1, -1, 1]));
+        assert!(!check(&[2, 3]));
+        assert!(!check(&[-1]));
     }
 
     #[test]
-    fn test_holonomy_product_one() {
-        // [-1, -1, 1] product = 1
-        let transforms: [i64; 3] = [-1, -1, 1];
-        assert!(si_holonomy_check(transforms.as_ptr(), 3));
-    }
-
-    #[test]
-    fn test_holonomy_fail() {
-        let transforms: [i64; 2] = [2, 3]; // 6 != 1
-        assert!(!si_holonomy_check(transforms.as_ptr(), 2));
+    fn wrapping_is_not_identity() {
+        // 3 * inverse of 3 modulo 2^64 wraps to 1.
+        assert!(!check(&[3, -6_148_914_691_236_517_205]));
+        assert!(!check(&[i64::MAX, i64::MAX]));
+        assert!(!unsafe { si_holonomy_check(std::ptr::null(), 2) });
     }
 }
