@@ -131,7 +131,13 @@ impl SplineWavetable {
     pub fn preset_square(table_size: usize, n_cp: usize) -> Self {
         let mut swt = Self::new(table_size, n_cp);
         let target: Vec<f64> = (0..table_size)
-            .map(|i| if (i as f64 / table_size as f64) < 0.5 { 1.0 } else { -1.0 })
+            .map(|i| {
+                if (i as f64 / table_size as f64) < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
             .collect();
         fit_preset(&mut swt, &target);
         swt
@@ -198,7 +204,9 @@ fn build_lattice(n: usize) -> Vec<ControlPoint> {
     cands.sort_by(|a, b| {
         let da = (a.2 * 1e9).round() as i64;
         let db = (b.2 * 1e9).round() as i64;
-        da.cmp(&db).then(a.0.partial_cmp(&b.0).unwrap()).then(a.1.partial_cmp(&b.1).unwrap())
+        da.cmp(&db)
+            .then(a.0.partial_cmp(&b.0).unwrap())
+            .then(a.1.partial_cmp(&b.1).unwrap())
     });
 
     let max_dist: f64 = (0..n.min(cands.len()))
@@ -328,30 +336,45 @@ pub unsafe extern "C" fn si_spline_wavetable_reconstruct(swt: *mut SplineWavetab
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_sample(swt: *const SplineWavetable, phase: f64) -> f64 {
+pub unsafe extern "C" fn si_spline_wavetable_sample(
+    swt: *const SplineWavetable,
+    phase: f64,
+) -> f64 {
     (*swt).sample(phase)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_sine(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
+pub unsafe extern "C" fn si_spline_wavetable_preset_sine(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
     let swt = Box::new(SplineWavetable::preset_sine(table_size, n_cp));
     Box::into_raw(swt)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_saw(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
+pub unsafe extern "C" fn si_spline_wavetable_preset_saw(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
     let swt = Box::new(SplineWavetable::preset_saw(table_size, n_cp));
     Box::into_raw(swt)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_square(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
+pub unsafe extern "C" fn si_spline_wavetable_preset_square(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
     let swt = Box::new(SplineWavetable::preset_square(table_size, n_cp));
     Box::into_raw(swt)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn si_spline_wavetable_preset_triangle(table_size: usize, n_cp: usize) -> *mut SplineWavetable {
+pub unsafe extern "C" fn si_spline_wavetable_preset_triangle(
+    table_size: usize,
+    n_cp: usize,
+) -> *mut SplineWavetable {
     let swt = Box::new(SplineWavetable::preset_triangle(table_size, n_cp));
     Box::into_raw(swt)
 }
@@ -380,7 +403,9 @@ mod tests {
     #[test]
     fn test_lattice_normalized() {
         let swt = SplineWavetable::new(256, 32);
-        let max_dist: f64 = swt.control_points().iter()
+        let max_dist: f64 = swt
+            .control_points()
+            .iter()
             .map(|p| (p.x * p.x + p.y * p.y).sqrt())
             .fold(0.0_f64, f64::max);
         assert!((max_dist - 1.0).abs() < 0.01, "max_dist = {max_dist}");
@@ -439,7 +464,9 @@ mod tests {
     #[test]
     fn test_preset_sine() {
         let swt = SplineWavetable::preset_sine(2048, 32);
-        let target: Vec<f64> = (0..2048).map(|i| (2.0 * PI * i as f64 / 2048.0).sin()).collect();
+        let target: Vec<f64> = (0..2048)
+            .map(|i| (2.0 * PI * i as f64 / 2048.0).sin())
+            .collect();
         let rmse = swt.reconstruction_error(&target);
         assert!(rmse < 0.05, "sine RMSE = {rmse}");
     }
@@ -535,7 +562,12 @@ mod tests {
         let s2 = SplineWavetable::preset_saw(2048, 32);
         let a1 = s1.render(440.0, 0.01, 44100);
         let a2 = s2.render(440.0, 0.01, 44100);
-        let diff: f64 = a1.iter().zip(&a2).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / a1.len() as f64;
+        let diff: f64 = a1
+            .iter()
+            .zip(&a2)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            / a1.len() as f64;
         let diff = diff.sqrt();
         assert!(diff > 0.01, "RMSE = {diff}");
     }

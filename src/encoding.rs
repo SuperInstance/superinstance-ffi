@@ -3,7 +3,11 @@
 #[no_mangle]
 pub extern "C" fn si_pythagorean48_encode(x: f64, y: f64) -> u8 {
     let angle = y.atan2(x); // [-π, π]
-    let normalized = if angle < 0.0 { angle + 2.0 * std::f64::consts::PI } else { angle };
+    let normalized = if angle < 0.0 {
+        angle + 2.0 * std::f64::consts::PI
+    } else {
+        angle
+    };
     let index = (normalized / (2.0 * std::f64::consts::PI) * 48.0).round() as u8;
     index % 48
 }
@@ -16,7 +20,10 @@ pub extern "C" fn si_manhattan_distance(a: *const i32, b: *const i32, len: usize
     }
     let sa = unsafe { std::slice::from_raw_parts(a, len) };
     let sb = unsafe { std::slice::from_raw_parts(b, len) };
-    sa.iter().zip(sb.iter()).map(|(x, y)| (x - y).abs() as i64).sum()
+    sa.iter()
+        .zip(sb.iter())
+        .map(|(x, y)| (x - y).abs() as i64)
+        .sum()
 }
 
 /// Cascade matching: count matching bytes between query and a single codebook entry.
@@ -55,7 +62,10 @@ mod tests {
 
     #[test]
     fn test_manhattan_null() {
-        assert_eq!(si_manhattan_distance(std::ptr::null(), std::ptr::null(), 0), 0);
+        assert_eq!(
+            si_manhattan_distance(std::ptr::null(), std::ptr::null(), 0),
+            0
+        );
     }
 
     #[test]

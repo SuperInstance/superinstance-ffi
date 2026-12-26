@@ -38,6 +38,9 @@ mod tests {
 
     #[test]
     fn test_constraint_null() {
-        assert_eq!(si_constraint_check(std::ptr::null(), std::ptr::null(), 0), 0);
+        assert_eq!(
+            si_constraint_check(std::ptr::null(), std::ptr::null(), 0),
+            0
+        );
     }
 }
